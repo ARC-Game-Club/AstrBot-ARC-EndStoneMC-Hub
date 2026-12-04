@@ -20,6 +20,7 @@ from .activation_store import ActivationStore
 from .admin_store import AdminStore
 from .binding_store import BindingStore
 from .hub_server import (
+    PLAYER_EVENT_TYPES,
     ArcHubServer,
     extract_event_raw_text,
     is_known_arc_command,
@@ -27,6 +28,7 @@ from .hub_server import (
     normalize_mc_arc_raw_message,
     strip_mc_command_prefix,
 )
+from .llm_proxy import LLMProxyServer
 from .mc_ai_event import McAiMessageEvent
 
 PLUGIN_NAME = "astrbot_plugin_endstone_arc"
@@ -121,10 +123,14 @@ class EndstoneArcMessageCenter(Star):
         super().__init__(context)
         self.config = config or {}
         self._hub: ArcHubServer | None = None
+        self._llm_proxy: LLMProxyServer | None = None
         self._binding_store: BindingStore | None = None
         self._activation_store: ActivationStore | None = None
         self._admin_store: AdminStore | None = None
         self._group_umo: dict[str, str] = {}
+        # Unknown group ids already logged once (QQ official openids can only
+        # be learned from inbound messages; no group list API exists).
+        self._unknown_group_logged: set[str] = set()
         self._platform_id: str = self._normalize_platform_id(
             self.config.get("platform_id")
         )
@@ -155,6 +161,7 @@ class EndstoneArcMessageCenter(Star):
         self._sync_admins_to_config()
         self._hydrate_umos_from_config()
         self._start_task = asyncio.create_task(self._start_hub())
+        self._start_llm_proxy()
 
     async def terminate(self):
         """Stop Hub on unload/reload."""
@@ -164,9 +171,50 @@ class EndstoneArcMessageCenter(Star):
                 await self._start_task
             except asyncio.CancelledError:
                 pass
+        if self._llm_proxy:
+            try:
+                await self._llm_proxy.stop()
+            except Exception as e:
+                logger.warning(f"[{_HUB_DISPLAY}] 停止 LLM 代理失败: {e}")
+            self._llm_proxy = None
         if self._hub:
             await self._hub.stop()
             self._hub = None
+
+    def _start_llm_proxy(self) -> None:
+        """Start the OpenAI-compatible LLM proxy (for MC fake players).
+
+        Failures are logged but never take the QQ hub down with them.
+        """
+        if not bool(self.config.get("llm_proxy_enabled", True)):
+            logger.info(f"[{_HUB_DISPLAY}] LLM 代理已在配置中停用")
+            return
+        try:
+            self._llm_proxy = LLMProxyServer(
+                host=str(self.config.get("llm_proxy_host") or "127.0.0.1"),
+                port=int(self.config.get("llm_proxy_port") or 19137),
+                token=str(self.config.get("llm_proxy_token") or ""),
+                default_provider_id=str(
+                    self.config.get("llm_proxy_default_provider") or ""
+                ),
+                timeout=float(self.config.get("llm_proxy_timeout") or 120),
+                max_concurrency=int(self.config.get("llm_proxy_max_concurrency") or 8),
+                context=self.context,
+            )
+        except (TypeError, ValueError) as e:
+            logger.error(f"[{_HUB_DISPLAY}] LLM 代理配置无效，未启动: {e}")
+            self._llm_proxy = None
+            return
+
+        async def _run() -> None:
+            assert self._llm_proxy is not None
+            try:
+                await self._llm_proxy.start()
+            except Exception as e:
+                logger.error(f"[{_HUB_DISPLAY}] LLM 代理启动失败: {e}")
+                self._llm_proxy = None
+
+        asyncio.create_task(_run())
 
     def _hydrate_umos_from_config(self) -> None:
         platform_id = self._platform_id.strip()
@@ -184,6 +232,73 @@ class EndstoneArcMessageCenter(Star):
             if text:
                 ids.add(text)
         return ids
+
+    def _mc_command_group_ids(self) -> set[str]:
+        raw = self.config.get("mc_command_groups") or []
+        ids: set[str] = set()
+        for item in raw:
+            text = str(item).strip()
+            if text:
+                ids.add(text)
+        return ids
+
+    def _global_forward_types(self) -> set[str]:
+        raw = self.config.get("forward_event_types") or []
+        return {str(t).strip().lower() for t in raw if str(t).strip()}
+
+    def _group_forward_overrides(self) -> dict[str, set[str]]:
+        """Parse per-group forwarding overrides from group_forward_event_types.
+
+        Values may be comma-separated strings (WebUI dict editor) or real
+        string lists; Chinese commas are accepted. Blank values are skipped
+        so those groups fall back to the global forwarding list.
+
+        Returns:
+            Mapping of group id / openid to its configured type set.
+        """
+        raw = self.config.get("group_forward_event_types") or {}
+        if not isinstance(raw, dict):
+            return {}
+        overrides: dict[str, set[str]] = {}
+        for gid, value in raw.items():
+            key = str(gid or "").strip()
+            if not key:
+                continue
+            if isinstance(value, (list, tuple)):
+                parts = [str(v) for v in value]
+            else:
+                normalized = str(value or "").replace("，", ",").replace("、", ",")
+                parts = normalized.split(",")
+            types = {p.strip().lower() for p in parts if p.strip()}
+            if types:
+                overrides[key] = types
+        return overrides
+
+    def _group_accepts_game_event(
+        self, group_id: str, event_type: str, is_ai: bool
+    ) -> bool:
+        """Whether a QQ group accepts this game event under per-group rules.
+
+        Groups listed in group_forward_event_types follow exactly their own
+        list (ai_* types included); unconfigured groups follow the global
+        forward_event_types, where AI events share the human base type.
+
+        Args:
+            group_id: Target group id or QQ official group openid.
+            event_type: Base event type (chat/join/quit/death); system types
+                such as custom / server_* always pass.
+            is_ai: Whether the event comes from an AI (fake) player.
+
+        Returns:
+            True when the group should receive the event.
+        """
+        if event_type not in PLAYER_EVENT_TYPES:
+            return True
+        want = f"ai_{event_type}" if is_ai else event_type
+        types = self._group_forward_overrides().get(str(group_id).strip())
+        if types is not None:
+            return want in types
+        return event_type in self._global_forward_types()
 
     def _is_group_allowed(self, group_id: str | None) -> bool:
         """Whether ``group_id`` is allowed by the configured whitelist.
@@ -915,6 +1030,7 @@ class EndstoneArcMessageCenter(Star):
             group_names=self._group_names(),
             hub_admins=sorted(self._admin_ids()),
             sync_group_card=bool(self.config.get("sync_group_card", True)),
+            forward_event_types=list(self.config.get("forward_event_types") or []),
         )
         self._hub.process_ai_chat = self._process_ai_chat
         try:
@@ -1072,6 +1188,9 @@ class EndstoneArcMessageCenter(Star):
             ok = await self.context.send_message(
                 umo, MessageEventResult().message(text)
             )
+            logger.info(
+                f"[{_HUB_DISPLAY}] 已发送到 {label or umo} ok={bool(ok)} len={len(text)}"
+            )
             if not ok:
                 logger.warning(
                     f"[{_HUB_DISPLAY}] 发送失败（未找到平台）: {label or umo}"
@@ -1109,17 +1228,30 @@ class EndstoneArcMessageCenter(Star):
                     return session_key
         return None
 
-    async def _broadcast_to_activated_sessions(self, text: str) -> None:
+    async def _broadcast_to_activated_sessions(
+        self, text: str, game_event: tuple[str, bool] | None = None
+    ) -> None:
         """Broadcast MC→QQ text to whitelist groups (preferred) or activated sessions.
 
         When ``target_groups`` is set, only those group ids receive the message.
-        Activated sessions outside the whitelist are skipped.
+        Activated sessions outside the whitelist are skipped. ``game_event``
+        carries ``(base event type, is_ai)`` for player events so each group
+        can filter by its configured message types; None for system
+        broadcasts that ignore those rules.
+
+        Args:
+            text: Message text to send.
+            game_event: Optional (event type, is_ai) tuple for per-group filtering.
         """
         targets = self._target_group_ids()
         seen: set[str] = set()
 
         if targets:
             for gid in targets:
+                if game_event is not None and not self._group_accepts_game_event(
+                    gid, *game_event
+                ):
+                    continue
                 umo = self._resolve_umo(gid)
                 if not umo or umo in seen:
                     continue
@@ -1146,6 +1278,10 @@ class EndstoneArcMessageCenter(Star):
                 continue
             sid = str(item.get("session_id") or self._session_id_from_umo(umo)).strip()
             if not self._is_group_allowed(sid):
+                continue
+            if game_event is not None and not self._group_accepts_game_event(
+                sid, *game_event
+            ):
                 continue
             seen.add(umo)
             label = str(item.get("label") or sid or umo)
@@ -1308,10 +1444,20 @@ class EndstoneArcMessageCenter(Star):
             return
 
         gid = str(event.get_group_id() or event.get_session_id() or "").strip()
-        if event.get_group_id() and not self._is_group_allowed(gid):
+        if (
+            event.get_group_id()
+            and not self._is_group_allowed(gid)
+            and gid not in self._mc_command_group_ids()
+        ):
+            # MC command groups accept /mc commands; their chat is never
+            # forwarded to MC (on_group_message keeps the whitelist gate).
             return
 
         self._remember_umo(event)
+        logger.info(
+            f"[{_HUB_DISPLAY}] 收到 /mc 指令 group={gid or '(无)'} "
+            f"sender={self._sender_id(event)} cmd={mc_raw[:60]}"
+        )
 
         if is_mc_activate_command(mc_raw):
             await self._handle_mc_activate(event)
@@ -1355,11 +1501,23 @@ class EndstoneArcMessageCenter(Star):
         if not self._hub:
             return
 
-        gid = event.get_group_id()
+        gid = str(event.get_group_id() or "").strip()
         if not gid:
             return
 
-        if not self._is_group_allowed(str(gid)):
+        if not self._is_group_allowed(gid):
+            # QQ official has no group list API: log unknown group ids once so
+            # admins can copy them into target_groups / mc_command_groups.
+            if gid not in self._unknown_group_logged:
+                self._unknown_group_logged.add(gid)
+                group = event.message_obj.group
+                name = str(getattr(group, "group_name", "") or "").strip()
+                logger.info(
+                    f"[{_HUB_DISPLAY}] 收到未配置群的消息，群 ID: {gid}"
+                    + (f"（{name}）" if name else "")
+                    + "；如需开放 /mc 指令请加入 mc_command_groups，"
+                    "如需双向互通请加入 target_groups"
+                )
             return
 
         self._remember_umo(event)
@@ -1406,6 +1564,11 @@ class EndstoneArcMessageCenter(Star):
             self._activation_store.list_sessions() if self._activation_store else []
         )
         lines.append(f"已激活 MC 工具会话: {len(activated)}")
+        mc_command_groups = sorted(self._mc_command_group_ids())
+        lines.append(f"/mc 指令群: {len(mc_command_groups)}")
+        for gid in mc_command_groups[:5]:
+            umo = self._group_umo.get(gid)
+            lines.append(f"• {gid}{'' if umo else '（待学习会话）'}")
         for item in activated[:5]:
             lines.append(
                 f"• {item.get('label') or item.get('session_id') or item.get('session_key')}"
@@ -1508,6 +1671,17 @@ class EndstoneArcMessageCenter(Star):
             return ""
         return str(self._binding_store.get_qq_player(user_id) or "").strip()
 
+    def _qq_bound_player_xuid(self, event: AstrMessageEvent) -> str:
+        """Return the bound in-game player xuid for a QQ sender, if known."""
+        assert self._binding_store is not None
+        user_id = self._sender_id(event)
+        if not user_id:
+            return ""
+        getter = getattr(self._binding_store, "get_qq_xuid", None)
+        if callable(getter):
+            return str(getter(user_id) or "").strip()
+        return ""
+
     def _qq_can_run_command(self, event: AstrMessageEvent) -> bool:
         """Whether this caller may run world-changing MC tools.
 
@@ -1573,6 +1747,11 @@ class EndstoneArcMessageCenter(Star):
             level = self._resolve_tool_permission_level(event)
             if level:
                 tool_args["_mcp_caller_level"] = str(level)
+            # 身份注入：MCP 通道没有 hub 顶层身份链，AI-Helper 的身份敏感工具
+            # （如 mc_stock_* 交易）从这里拿绑定身份。无条件覆盖——args 里模型
+            # 伪造的 caller 一律丢弃；未绑定用户写空串，工具侧按未绑定拒绝。
+            tool_args["_mcp_caller_player_name"] = self._qq_bound_player_name(event)
+            tool_args["_mcp_caller_xuid"] = self._qq_bound_player_xuid(event)
         except Exception:
             pass
 
@@ -1593,7 +1772,7 @@ class EndstoneArcMessageCenter(Star):
             return bare
         index = bare.find("_mc_")
         if index > 0:
-            return bare[index + 1:]
+            return bare[index + 1 :]
         return bare
 
     def _mcp_prefix_summary(self) -> str:
@@ -1620,8 +1799,12 @@ class EndstoneArcMessageCenter(Star):
                 prefixes.setdefault(entry, prefix)
             if not prefixes:
                 return ""
-            lines = [f"  {prefix} → {entry}" for entry, prefix in sorted(prefixes.items())]
-            return "MCP 工具前缀 → 服务器对照（选错前缀=操作落错服）：\n" + "\n".join(lines)
+            lines = [
+                f"  {prefix} → {entry}" for entry, prefix in sorted(prefixes.items())
+            ]
+            return "MCP 工具前缀 → 服务器对照（选错前缀=操作落错服）：\n" + "\n".join(
+                lines
+            )
         except Exception:
             return ""
 
@@ -2128,6 +2311,113 @@ class EndstoneArcMessageCenter(Star):
                 admin_label=admin_label,
             )
         return "sub_action 须为 query / bind / unbind"
+
+    # ─── QQ 群股票交易（身份取自 event 绑定，经消息中枢 ai_tool 下发主服执行） ───
+
+    async def _stock_call(
+        self, event: AstrMessageEvent, action: str, args: dict, timeout: float = 60
+    ) -> str:
+        if self._hub is None:
+            return "弧光消息中枢尚未启动。"
+        if not bool(
+            event.get_extra("mc_ai_event")
+        ) and not self._is_tool_session_activated(event):
+            return "该会话尚未激活 Minecraft 工具。请让插件管理员在本对话发送 /mc activate。"
+        bound_name = self._qq_bound_player_name(event)
+        bound_xuid = self._qq_bound_player_xuid(event)
+        if not bound_name and not bound_xuid:
+            return "无法确认你的身份：请先绑定 QQ 与游戏账号（对天星说「绑定 游戏名」或找管理员）"
+        try:
+            level = self._resolve_tool_permission_level(event)
+        except Exception:
+            level = "assistant"
+        payload = dict(args or {})
+        if level:
+            payload["permission_level"] = level
+        try:
+            resp = await self._hub.call_ai_tool(
+                "弧光乌托邦冒险服务器",
+                action,
+                payload,
+                timeout=timeout,
+                player_name=bound_name,
+                caller_xuid=bound_xuid,
+            )
+        except RuntimeError as e:
+            return f"主服未连接消息中枢：{e}"
+        except TimeoutError as e:
+            return f"主服执行超时：{e}"
+        if not isinstance(resp, dict):
+            return "主服返回格式异常"
+        if resp.get("error"):
+            return f"执行失败：{resp.get('error')}"
+        return str(resp.get("text") or "（无返回）")
+
+    @filter.llm_tool(name="stock_open_account")
+    async def stock_open_account(
+        self, event: AstrMessageEvent, placeholder: str = ""
+    ) -> str:
+        """开通股票账户并一次性领取炒股体验金（默认 100 万，仅限炒股：本金不可转出、收益可转出）。用户说「开户」「领体验金」「开股票账户」时调用。身份自动使用调用者自己的绑定账号，不要接受任何玩家名。"""
+        return await self._stock_call(event, "stock_trial_claim", {}, timeout=30)
+
+    @filter.llm_tool(name="stock_buy")
+    async def stock_buy(
+        self,
+        event: AstrMessageEvent,
+        symbol: str = "",
+        shares: str = "",
+        sizing: str = "",
+    ) -> str:
+        """买入模拟美股（乌托邦主服）。两种用法二选一：shares=具体股数；sizing="all"=全仓 / "half"=半仓（按可用资金自动算股数）。身份自动使用调用者自己的绑定账号，不要接受任何玩家名或 xuid。"""
+        if not str(symbol or "").strip():
+            return "请提供股票代码（如 NIO、TSLA）"
+        if not str(shares or "").strip() and not str(sizing or "").strip():
+            return "请提供股数，或说明全仓/半仓"
+        return await self._stock_call(
+            event,
+            "stock_buy",
+            {"symbol": symbol, "shares": shares, "sizing": sizing},
+            timeout=90,
+        )
+
+    @filter.llm_tool(name="stock_sell")
+    async def stock_sell(
+        self,
+        event: AstrMessageEvent,
+        symbol: str = "",
+        shares: str = "",
+        sizing: str = "",
+    ) -> str:
+        """卖出模拟美股（乌托邦主服）。shares=具体股数；或 sizing="all"=清仓 / "half"=卖一半。身份自动使用调用者自己的绑定账号，不要接受任何玩家名或 xuid。"""
+        if not str(symbol or "").strip():
+            return "请提供股票代码"
+        if not str(shares or "").strip() and not str(sizing or "").strip():
+            return "请提供股数，或说明清仓/卖一半"
+        return await self._stock_call(
+            event,
+            "stock_sell",
+            {"symbol": symbol, "shares": shares, "sizing": sizing},
+            timeout=90,
+        )
+
+    @filter.llm_tool(name="stock_portfolio")
+    async def stock_portfolio(self, event: AstrMessageEvent) -> str:
+        """查询自己的股票账户：可转出余额、体验金余额、持仓明细与市值。身份自动使用调用者自己的绑定账号。"""
+        return await self._stock_call(event, "stock_portfolio", {}, timeout=30)
+
+    @filter.llm_tool(name="stock_withdraw")
+    async def stock_withdraw(self, event: AstrMessageEvent, amount: str = "") -> str:
+        """把股票账户可转出余额转出到游戏银行（体验金本金不可转出，只有收益可转）。需游戏角色在线。"""
+        if not str(amount or "").strip():
+            return "请提供转出金额"
+        return await self._stock_call(
+            event, "stock_withdraw", {"amount": amount}, timeout=30
+        )
+
+    @filter.llm_tool(name="stock_admin_balances")
+    async def stock_admin_balances(self, event: AstrMessageEvent) -> str:
+        """【仅管理员】查询所有玩家的股票账户余额（可转出+体验金），按总资产排序。"""
+        return await self._stock_call(event, "stock_balances", {}, timeout=30)
 
     async def _process_ai_chat(self, data: dict) -> dict:
         """Run one Minecraft player message through AstrBot's conversation pipeline.

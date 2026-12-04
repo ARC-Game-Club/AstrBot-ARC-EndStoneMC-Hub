@@ -56,6 +56,8 @@ AstrBot/data/plugins/astrbot_plugin_endstone_arc/
 | `super_admins` | 超级管理员 ID；可用 `/mc addadmin` / `/mc deladmin` 任免管理员 |
 | `sync_group_card` | 绑定后是否改群名片 |
 | `forward_qq_chat` | 是否转发普通群聊到 MC |
+| `forward_event_types` | **转发消息类型**（全局默认）：勾选哪些玩家事件（死亡/加入/聊天/离开）就向 QQ 群和其它子服转发哪些；AI 玩家（假人）消息在未单独配置的群跟随同类玩家类型 |
+| `group_forward_event_types` | **各群单独转发类型**：键填群号 / 群 openid，值填逗号分隔的类型，可选 `chat,join,quit,death,ai_chat,ai_join,ai_quit,ai_death`；配置了的群完全按自己的清单转发，未列出的群走全局默认 |
 | `ai_chat_timeout` | MC AI 助手走 AstrBot 对话的超时秒数，默认 180 |
 | `server_aliases` | QQ 里称呼到正式 `server_name` 的映射，例如 `主服` → `弧光冒险模拟生活服务器` |
 
@@ -142,6 +144,7 @@ AI Helper 的 `ai_helper` 连接**不走**上述开停服播报。
 
 ## 更新日志
 
+- **1.9.6**：MC→QQ 转发支持按群细分消息类型：新增 `group_forward_event_types`（各群单独转发类型），AI 玩家（假人）消息独立为 `ai_chat` / `ai_join` / `ai_quit` / `ai_death` 四类。需 QQ Sync ≥ 1.2.1（`game_event` 携带 `is_ai` 标记）；旧版子服不受影响，全部按人类玩家类别转发。
 - **1.7.15**：修复多服合并回复中服务器名显示两次——QQ Sync 回复自带 `[服名]` 行时中枢不再重复添加。
 - **1.7.14**：`/mc list`、`/mc tps`、`/mc cmd` 等群指令在多子服时改为中枢聚合成一条 QQ 消息回复（每服输出以 `[服名]` 分段），不再一服一条刷屏。需 QQ Sync ≥ 1.0.8（旧版子服仍按原样逐条回复）。
 - **1.7.13**：QQ 管理/超级管理员调用天眼等工具时，中枢把已校验的 `permission_level` 放在 `ai_tool` 顶层传给 AI Helper（args 内自报权限仍忽略）。`/mc unbindqq <玩家名|QQ|openid>` 改为中枢本地解绑，不再广播子服。需 AI Helper ≥ 2.3.13。

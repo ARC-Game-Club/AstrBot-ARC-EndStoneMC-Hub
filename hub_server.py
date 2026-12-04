@@ -47,6 +47,11 @@ ARC_GROUP_COMMANDS = frozenset(
 )
 
 
+# Player-originated game events gated by the forward_event_types config;
+# custom and server lifecycle broadcasts always forward.
+PLAYER_EVENT_TYPES = frozenset({"chat", "join", "quit", "death"})
+
+
 def strip_minecraft_format_codes(text: str) -> str:
     """Remove Minecraft section format codes from text.
 
@@ -308,7 +313,10 @@ def is_mc_activate_command(raw_message: str) -> bool:
     return head == "activate"
 
 
-SendQQBroadcastCallback = Callable[[str], Awaitable[None]]
+# Broadcast callback: (text, game_event) where game_event is
+# (base event type, is_ai) for player/game events, or None for
+# system broadcasts that ignore per-group message-type rules.
+SendQQBroadcastCallback = Callable[[str, tuple[str, bool] | None], Awaitable[None]]
 SendQQReplyCallback = Callable[[str, str], Awaitable[None]]
 MuteQQCallback = Callable[[str, int], Awaitable[bool]]
 GetArcGuardApiCallback = Callable[[], Any]
@@ -333,6 +341,7 @@ class ArcHubServer:
         group_names: dict[str, str] | None = None,
         hub_admins: list[str] | None = None,
         sync_group_card: bool = True,
+        forward_event_types: list[str] | None = None,
     ):
         self.host = host
         self.port = int(port)
@@ -347,6 +356,11 @@ class ArcHubServer:
         self.group_names = group_names or {}
         self.hub_admins = {str(a) for a in (hub_admins or []) if str(a).strip()}
         self.sync_group_card = bool(sync_group_card)
+        self.forward_event_types = {
+            str(t).strip().lower()
+            for t in (forward_event_types or [])
+            if str(t).strip()
+        }
 
         self.connected_servers: dict[str, ServerConnection] = {}
         self.ws_to_server: dict[ServerConnection, str] = {}
@@ -772,6 +786,8 @@ class ArcHubServer:
         args: dict[str, Any] | None = None,
         *,
         timeout: float = 20,
+        player_name: str = "",
+        caller_xuid: str = "",
     ) -> dict[str, Any]:
         """Ask the MC AI Helper to run a server tool and return its JSON result.
 
@@ -780,6 +796,9 @@ class ArcHubServer:
             action: Tool action such as ``list`` / ``tps`` / ``info`` / ``cmd``.
             args: Extra arguments for the action.
             timeout: Seconds to wait for the helper reply.
+            player_name: Hub-authenticated caller player name (message root;
+                identity-sensitive tools like ``stock_*`` trust these fields).
+            caller_xuid: Hub-authenticated caller xuid (message root).
 
         Returns:
             Helper ``ai_tool_response`` payload.
@@ -810,6 +829,10 @@ class ArcHubServer:
             message["permission_level"] = hub_level
         if hub_is_op is not None:
             message["is_op"] = bool(hub_is_op)
+        if player_name:
+            message["player_name"] = str(player_name)
+        if caller_xuid:
+            message["caller_xuid"] = str(caller_xuid)
         await ws.send(json.dumps(message, ensure_ascii=False))
         try:
             resp = await asyncio.wait_for(fut, timeout=max(5.0, float(timeout)))
@@ -944,7 +967,10 @@ class ArcHubServer:
             )
 
     async def _handle_game_event(self, server_name: str, data: dict) -> None:
-        event = data.get("event")
+        event = str(data.get("event") or "")
+        # AI (fake) players are marked by the MC sync plugin via is_ai; their
+        # messages form separate ai_* forwarding categories on the QQ side.
+        is_ai = bool(data.get("is_ai"))
         player = strip_minecraft_format_codes(str(data.get("player", "")))
         message = strip_minecraft_format_codes(str(data.get("message", "")))
         session_count = data.get("session_count")
@@ -955,7 +981,7 @@ class ArcHubServer:
         ).strip()
 
         # Chat: optional Arc Guard before QQ / cross-server fan-out.
-        if str(event or "") == "chat":
+        if event == "chat":
             blocked = await self._maybe_block_forbidden_chat(
                 origin_server=server_name,
                 display_player=player,
@@ -965,20 +991,28 @@ class ArcHubServer:
             if blocked:
                 return
 
+        # QQ routing is per-group: each group filters by its own configured
+        # message types (group overrides win over the global list).
         qq_msg = self._format_qq_message(
             origin,
-            str(event or ""),
+            event,
             player,
             message,
             session_count,
             str(playtime_str),
         )
         if qq_msg:
-            await self.broadcast_qq(qq_msg)
+            await self.broadcast_qq(qq_msg, (event, is_ai))
 
         # server_start/stop still go to QQ above; cross-server connection status
         # uses hub WS server_connected/disconnected (reliable on force-kill).
-        if str(event or "") in ("server_start", "server_stop"):
+        if event in ("server_start", "server_stop"):
+            return
+
+        # Cross-server fan-out follows only the global forwarding list
+        # (per-group rules are a QQ-side concept). custom / server lifecycle
+        # broadcasts are unaffected.
+        if event in PLAYER_EVENT_TYPES and event not in self.forward_event_types:
             return
 
         await self._broadcast_to_others(
@@ -1485,7 +1519,15 @@ class ArcHubServer:
         rid = str(data.get("request_id") or "")
         pending = self._pending_command_replies.get(rid)
         if pending is None or server_name not in pending["targets"]:
+            logger.debug(
+                f"[弧光EndStone消息中枢] 丢弃无关 command_result server={server_name} rid={rid[:8]}"
+            )
             return
+        logger.info(
+            f"[弧光EndStone消息中枢] 收到 command_result server={server_name} "
+            f"rid={rid[:8]} targets={len(pending['targets'])} "
+            f"responded={len(pending['responded']) + 1}"
+        )
         raw_replies = data.get("replies")
         if isinstance(raw_replies, list):
             cleaned = [
@@ -1525,6 +1567,10 @@ class ArcHubServer:
                 body = f"[{name}]\n{body}"
             sections.append(body)
         if not sections:
+            logger.warning(
+                f"[弧光EndStone消息中枢] 指令回包为空（子服均未回复或无输出） "
+                f"rid={request_id[:8]} targets={pending['targets']}"
+            )
             return
         await self.reply_qq(pending["reply_target"], "\n\n".join(sections))
 

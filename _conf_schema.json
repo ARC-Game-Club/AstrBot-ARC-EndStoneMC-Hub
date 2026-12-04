@@ -35,6 +35,12 @@
     "hint": "仅白名单内的群可 /mc 互动、转发群聊到 MC，以及接收 MC→QQ 广播。NapCat 填数字群号；QQ 官方机器人填 group_openid（如 788A1D2C...）。留空表示不限制（兼容旧行为）",
     "default": []
   },
+  "mc_command_groups": {
+    "description": "/mc 指令群",
+    "type": "list",
+    "hint": "这些群可使用 /mc 指令（回复直接发回该群；管理类指令仍按管理员名单控制）；普通群聊不转发到 MC，也不接收进服/离服广播，/mc activate 仅限白名单群。NapCat 填数字群号；QQ 官方机器人填 group_openid。群 openid 需先在该群内 @机器人，从日志「收到未配置群的消息」中获取",
+    "default": []
+  },
   "group_names": {
     "description": "群号到显示名映射",
     "type": "object",
@@ -72,6 +78,38 @@
     "hint": "关闭后仅转发以 /mc 开头的群指令",
     "default": true
   },
+  "forward_event_types": {
+    "description": "转发消息类型",
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "options": [
+      "death",
+      "join",
+      "chat",
+      "quit"
+    ],
+    "labels": [
+      "玩家死亡消息",
+      "玩家加入游戏消息",
+      "玩家聊天消息",
+      "玩家离开游戏消息"
+    ],
+    "render_type": "checkbox",
+    "hint": "全局默认：勾选哪些玩家事件，中枢就向 QQ 群和其它子服转发哪些；AI 玩家（假人）消息在未单独配置的群跟随同类玩家类型。需要按群细分（含 AI 玩家类别）请用下方「各群单独转发类型」",
+    "default": [
+      "death",
+      "join",
+      "chat"
+    ]
+  },
+  "group_forward_event_types": {
+    "description": "各群单独转发类型",
+    "type": "dict",
+    "hint": "按群覆盖全局「转发消息类型」。键填群号 / 群 openid（与 target_groups 一致）；值填逗号分隔的消息类型，可选 chat,join,quit,death,ai_chat,ai_join,ai_quit,ai_death，例如 \"chat,join,quit,death,ai_death\"（人类玩家全开、AI 玩家只留死亡）。未列出的群走全局「转发消息类型」",
+    "default": {}
+  },
   "startup_announce": {
     "description": "启动时向群播报",
     "type": "bool",
@@ -95,5 +133,47 @@
       }
     },
     "default": {}
+  },
+  "llm_proxy_enabled": {
+    "description": "启用 OpenAI 兼容 LLM 代理",
+    "type": "bool",
+    "hint": "给假人等外部程序的 /v1/chat/completions 入口，转发到 AstrBot provider（tools 透传）。天星 hub 的 ai_chat 不受影响",
+    "default": true
+  },
+  "llm_proxy_host": {
+    "description": "LLM 代理监听地址",
+    "type": "string",
+    "hint": "仅本机 MC 服务器使用保持 127.0.0.1；跨机器（如枪战服走 FRP）才用 0.0.0.0 并务必设置 token",
+    "default": "127.0.0.1"
+  },
+  "llm_proxy_port": {
+    "description": "LLM 代理端口",
+    "type": "int",
+    "hint": "与 MC 插件 base_url 端口一致，默认 19137（19136 是 hub WS，19135 留给 ARCCore）",
+    "default": 19137
+  },
+  "llm_proxy_token": {
+    "description": "LLM 代理 Token",
+    "type": "string",
+    "hint": "外部程序的 api_key 填这里；留空则不校验（仅建议本机监听时）",
+    "default": ""
+  },
+  "llm_proxy_default_provider": {
+    "description": "默认 provider 实例 ID",
+    "type": "string",
+    "hint": "请求 model 不匹配任何 provider 实例 ID 时用它；与弧光天星现役模型保持一致",
+    "default": "minimax-token-plan/MiniMax-M3.1-Flash"
+  },
+  "llm_proxy_timeout": {
+    "description": "LLM 代理上游超时秒数",
+    "type": "int",
+    "hint": "单次补全调用（含排队）的上线；超时返回 504",
+    "default": 120
+  },
+  "llm_proxy_max_concurrency": {
+    "description": "LLM 代理最大并发数",
+    "type": "int",
+    "hint": "同时进行的上游补全调用上限，超出排队；假人 5 个脑 + 聊天轮 + 记忆压缩建议 8",
+    "default": 8
   }
 }

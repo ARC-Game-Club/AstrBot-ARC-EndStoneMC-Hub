@@ -211,6 +211,14 @@ class BindingStore:
                 return name
         return ""
 
+    def get_qq_xuid(self, qq_number: str) -> str:
+        """Return the bound player's xuid for a QQ sender, if known."""
+        qq = str(qq_number)
+        for data in self._binding_data.values():
+            if isinstance(data, dict) and str(data.get("qq") or "") == qq:
+                return str(data.get("xuid") or "").strip()
+        return ""
+
     def get_qq_player_history(self, qq_number: str) -> list[str]:
         qq = str(qq_number)
         names: list[str] = []

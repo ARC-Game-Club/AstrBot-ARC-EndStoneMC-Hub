@@ -280,13 +280,16 @@ class EndstoneArcMessageCenter(Star):
         """Whether a QQ group accepts this game event under per-group rules.
 
         Groups listed in group_forward_event_types follow exactly their own
-        list (ai_* types included); unconfigured groups follow the global
-        forward_event_types, where AI events share the human base type.
+        list (ai_* types included). Unconfigured groups follow the global
+        forward_event_types: explicitly ticked ai_* types are honored, and —
+        for configs written before the ai_* split — AI events still follow
+        the human base type, EXCEPT ai_checkin which always needs an explicit
+        tick (human checkin defaults on, AI checkin must default off).
 
         Args:
             group_id: Target group id or QQ official group openid.
-            event_type: Base event type (chat/join/quit/death); system types
-                such as custom / server_* always pass.
+            event_type: Routing type (chat/join/quit/death/checkin); system
+                types such as custom / server_* always pass.
             is_ai: Whether the event comes from an AI (fake) player.
 
         Returns:
@@ -295,10 +298,18 @@ class EndstoneArcMessageCenter(Star):
         if event_type not in PLAYER_EVENT_TYPES:
             return True
         want = f"ai_{event_type}" if is_ai else event_type
+        global_types = self._global_forward_types()
         types = self._group_forward_overrides().get(str(group_id).strip())
         if types is not None:
             return want in types
-        return event_type in self._global_forward_types()
+        if want in global_types:
+            return True
+        # Legacy configs without ai_* ticks: AI follows the human base type.
+        return bool(
+            is_ai
+            and event_type in ("chat", "join", "quit", "death")
+            and event_type in global_types
+        )
 
     def _is_group_allowed(self, group_id: str | None) -> bool:
         """Whether ``group_id`` is allowed by the configured whitelist.
@@ -2473,7 +2484,7 @@ class EndstoneArcMessageCenter(Star):
         try:
             timeout = float(getattr(self._hub, "ai_chat_timeout", 180) or 180)
             reply = await asyncio.wait_for(event.wait_reply(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return {"ok": False, "error": "AstrBot 对话超时"}
         except Exception as e:
             logger.error(f"[{_HUB_DISPLAY}] MC AI 对话失败: {e}")

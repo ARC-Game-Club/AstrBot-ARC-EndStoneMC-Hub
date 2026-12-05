@@ -48,8 +48,10 @@ ARC_GROUP_COMMANDS = frozenset(
 
 
 # Player-originated game events gated by the forward_event_types config;
-# custom and server lifecycle broadcasts always forward.
-PLAYER_EVENT_TYPES = frozenset({"chat", "join", "quit", "death"})
+# non-checkin custom and server lifecycle broadcasts always forward.
+# "checkin" is a routing-only category derived from chat/custom events that
+# carry the checkin flag (MC-side); it never appears as a raw event type.
+PLAYER_EVENT_TYPES = frozenset({"chat", "join", "quit", "death", "checkin"})
 
 
 def strip_minecraft_format_codes(text: str) -> str:
@@ -470,7 +472,7 @@ class ArcHubServer:
             try:
                 raw = await asyncio.wait_for(websocket.recv(), timeout=15)
                 data = json.loads(raw)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("[弧光EndStone消息中枢] 连接超时，未收到注册消息")
                 await websocket.close()
                 return
@@ -731,7 +733,7 @@ class ArcHubServer:
         )
         try:
             resp = await asyncio.wait_for(fut, timeout=max(5.0, float(timeout)))
-        except asyncio.TimeoutError as e:
+        except TimeoutError as e:
             raise TimeoutError(f"core_rpc 超时: {action}") from e
         finally:
             self._pending_core_rpc.pop(request_id, None)
@@ -836,7 +838,7 @@ class ArcHubServer:
         await ws.send(json.dumps(message, ensure_ascii=False))
         try:
             resp = await asyncio.wait_for(fut, timeout=max(5.0, float(timeout)))
-        except asyncio.TimeoutError as e:
+        except TimeoutError as e:
             raise TimeoutError(f"AI 工具超时: {action}") from e
         finally:
             self._pending_ai_tool.pop(request_id, None)
@@ -971,6 +973,11 @@ class ArcHubServer:
         # AI (fake) players are marked by the MC sync plugin via is_ai; their
         # messages form separate ai_* forwarding categories on the QQ side.
         is_ai = bool(data.get("is_ai"))
+        # Check-in messages (fake-player check-ins and checkin-looking human
+        # chat, flagged by the MC side) form their own checkin / ai_checkin
+        # routing categories instead of riding chat / custom.
+        checkin = bool(data.get("checkin")) and event in ("chat", "custom")
+        routing_type = "checkin" if checkin else event
         player = strip_minecraft_format_codes(str(data.get("player", "")))
         message = strip_minecraft_format_codes(str(data.get("message", "")))
         session_count = data.get("session_count")
@@ -1002,7 +1009,7 @@ class ArcHubServer:
             str(playtime_str),
         )
         if qq_msg:
-            await self.broadcast_qq(qq_msg, (event, is_ai))
+            await self.broadcast_qq(qq_msg, (routing_type, is_ai))
 
         # server_start/stop still go to QQ above; cross-server connection status
         # uses hub WS server_connected/disconnected (reliable on force-kill).

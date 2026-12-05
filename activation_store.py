@@ -29,7 +29,9 @@ class ActivationStore:
             sessions = raw.get("sessions") if isinstance(raw, dict) else {}
             self._sessions = sessions if isinstance(sessions, dict) else {}
         except Exception as error:
-            logger.error(f"[弧光EndStone消息中枢] 读取 activated_sessions.json 失败: {error}")
+            logger.error(
+                f"[弧光EndStone消息中枢] 读取 activated_sessions.json 失败: {error}"
+            )
             self._sessions = {}
         self._rebuild_index()
         logger.info(
@@ -144,11 +146,7 @@ class ActivationStore:
         if new_key in self._sessions:
             return None
         prefix = f"{pid}:"
-        same = [
-            key
-            for key in self._sessions
-            if key == pid or key.startswith(prefix)
-        ]
+        same = [key for key in self._sessions if key == pid or key.startswith(prefix)]
         if len(same) != 1:
             return None
         old_key = same[0]

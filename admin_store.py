@@ -24,7 +24,9 @@ class AdminStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         if not self.store_file.exists():
             self.store_file.write_text(
-                json.dumps({"admins": [], "super_admins": []}, ensure_ascii=False, indent=2),
+                json.dumps(
+                    {"admins": [], "super_admins": []}, ensure_ascii=False, indent=2
+                ),
                 encoding="utf-8",
             )
         try:

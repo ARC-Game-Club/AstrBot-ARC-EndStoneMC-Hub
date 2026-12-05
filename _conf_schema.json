@@ -88,26 +88,39 @@
       "death",
       "join",
       "chat",
-      "quit"
+      "quit",
+      "checkin",
+      "ai_chat",
+      "ai_join",
+      "ai_quit",
+      "ai_death",
+      "ai_checkin"
     ],
     "labels": [
       "玩家死亡消息",
       "玩家加入游戏消息",
       "玩家聊天消息",
-      "玩家离开游戏消息"
+      "玩家离开游戏消息",
+      "玩家签到消息",
+      "AI玩家聊天消息",
+      "AI玩家加入游戏消息",
+      "AI玩家离开游戏消息",
+      "AI玩家死亡消息",
+      "AI玩家签到消息"
     ],
     "render_type": "checkbox",
-    "hint": "全局默认：勾选哪些玩家事件，中枢就向 QQ 群和其它子服转发哪些；AI 玩家（假人）消息在未单独配置的群跟随同类玩家类型。需要按群细分（含 AI 玩家类别）请用下方「各群单独转发类型」",
+    "hint": "全局默认：勾选哪些就向 QQ 群和其它子服转发哪些。AI 玩家（假人）的类别须显式勾选；旧配置没勾 ai_* 时 AI 聊天/进/出/死亡跟随同类玩家类型（AI 签到除外，默认关）。签到消息=假人的签到公告与顺嘴签到、真人聊天里的签到/打卡。按群细分请用下方「各群单独转发类型」",
     "default": [
       "death",
       "join",
-      "chat"
+      "chat",
+      "checkin"
     ]
   },
   "group_forward_event_types": {
     "description": "各群单独转发类型",
     "type": "dict",
-    "hint": "按群覆盖全局「转发消息类型」。键填群号 / 群 openid（与 target_groups 一致）；值填逗号分隔的消息类型，可选 chat,join,quit,death,ai_chat,ai_join,ai_quit,ai_death，例如 \"chat,join,quit,death,ai_death\"（人类玩家全开、AI 玩家只留死亡）。未列出的群走全局「转发消息类型」",
+    "hint": "按群覆盖全局「转发消息类型」。键填群号 / 群 openid（与 target_groups 一致）；值填逗号分隔的消息类型，可选 chat,join,quit,death,checkin,ai_chat,ai_join,ai_quit,ai_death,ai_checkin，例如 \"chat,join,quit,death,checkin,ai_death\"（人类全开含签到、AI 只留死亡）。未列出的群走全局「转发消息类型」",
     "default": {}
   },
   "startup_announce": {

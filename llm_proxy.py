@@ -34,7 +34,9 @@ from astrbot.core.agent.tool import FunctionTool, ToolSet
 _LLM_PROXY_DISPLAY = "弧光LLM代理"
 
 
-def _json_error(status: int, message: str, code: str = "llm_proxy_error") -> web.Response:
+def _json_error(
+    status: int, message: str, code: str = "llm_proxy_error"
+) -> web.Response:
     """OpenAI 风格的错误响应体。"""
     return web.json_response(
         {"error": {"message": message, "type": code, "code": code}},
@@ -203,13 +205,15 @@ class LLMProxyServer:
                     ),
                     timeout=self._timeout,
                 )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             elapsed = time.monotonic() - started
             logger.warning(
                 f"[{_LLM_PROXY_DISPLAY}] 超时({elapsed:.1f}s>{self._timeout:.0f}s)"
                 f" provider={self._provider_label(provider)} model={requested_model}"
             )
-            return _json_error(504, f"上游超时（>{self._timeout:.0f}s）", "upstream_timeout")
+            return _json_error(
+                504, f"上游超时（>{self._timeout:.0f}s）", "upstream_timeout"
+            )
         except Exception as exc:
             elapsed = time.monotonic() - started
             logger.error(
@@ -281,7 +285,9 @@ class LLMProxyServer:
         return "<provider>"
 
     @staticmethod
-    def _split_messages(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    def _split_messages(
+        messages: list[dict[str, Any]],
+    ) -> tuple[str, list[dict[str, Any]]]:
         """Split OpenAI messages into (system_prompt, contexts)."""
         system_parts: list[str] = []
         contexts: list[dict[str, Any]] = []
@@ -317,8 +323,10 @@ class LLMProxyServer:
                     arguments = json.dumps(arguments, ensure_ascii=False)
                 except Exception:
                     arguments = "{}"
-            call_id = str(ids[index]) if index < len(ids) and ids[index] else (
-                f"call_{uuid.uuid4().hex[:24]}"
+            call_id = (
+                str(ids[index])
+                if index < len(ids) and ids[index]
+                else (f"call_{uuid.uuid4().hex[:24]}")
             )
             tool_calls.append(
                 {

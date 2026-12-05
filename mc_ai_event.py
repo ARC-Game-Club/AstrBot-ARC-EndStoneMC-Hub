@@ -54,7 +54,9 @@ class McAiMessageEvent(AstrMessageEvent):
         channel: str = "public",
         bound_qq: str = "",
     ) -> None:
-        user_id = sanitize_session_part(sender_id or player_xuid or f"name_{player_name}")
+        user_id = sanitize_session_part(
+            sender_id or player_xuid or f"name_{player_name}"
+        )
         xuid = sanitize_session_part(player_xuid) if player_xuid else ""
         platform_meta = PlatformMetadata(
             name="webchat",
@@ -102,7 +104,9 @@ class McAiMessageEvent(AstrMessageEvent):
             self.set_extra("mc_ai_extra_system", extra_system_prompt)
 
         self._reply_parts: list[str] = []
-        self._reply_ready: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self._reply_ready: asyncio.Future[str] = (
+            asyncio.get_running_loop().create_future()
+        )
 
     def _collect(self, message: MessageChain | None) -> None:
         if message is None:

@@ -368,7 +368,6 @@ class ArcHubServer:
         self.ws_to_server: dict[ServerConnection, str] = {}
         self.service_clients: dict[ServerConnection, dict[str, str]] = {}
         self._server_numeric_id_by_name: dict[str, int] = {}
-        self._next_server_numeric_id = 1
         self._running = False
         self._server = None
         self._serve_task: asyncio.Task | None = None
@@ -382,15 +381,20 @@ class ArcHubServer:
         self._pending_command_replies: dict[str, dict[str, Any]] = {}
 
     def _ensure_server_numeric_id(self, server_name: str) -> int:
-        if server_name not in self._server_numeric_id_by_name:
-            self._server_numeric_id_by_name[server_name] = self._next_server_numeric_id
-            self._next_server_numeric_id += 1
-        return self._server_numeric_id_by_name[server_name]
+        if server_name in self._server_numeric_id_by_name:
+            return self._server_numeric_id_by_name[server_name]
+        used = set(self._server_numeric_id_by_name.values())
+        sid = 1
+        while sid in used:
+            sid += 1
+        self._server_numeric_id_by_name[server_name] = sid
+        return sid
 
     def get_server_catalog(self) -> list[dict[str, Any]]:
         items = [
             {"id": sid, "name": name}
             for name, sid in self._server_numeric_id_by_name.items()
+            if name in self.connected_servers
         ]
         items.sort(key=lambda x: x["id"])
         return items
@@ -424,6 +428,7 @@ class ArcHubServer:
             except Exception:
                 pass
         self.connected_servers.clear()
+        self._server_numeric_id_by_name.clear()
         self.ws_to_server.clear()
         self.service_clients.clear()
         server = self._server
@@ -468,6 +473,7 @@ class ArcHubServer:
 
     async def _handle_server_connection(self, websocket: ServerConnection) -> None:
         server_name = None
+        is_service = False
         try:
             try:
                 raw = await asyncio.wait_for(websocket.recv(), timeout=15)
@@ -545,32 +551,34 @@ class ArcHubServer:
 
         except websockets.exceptions.ConnectionClosed:
             if server_name:
-                kind = "服务客户端" if websocket in self.service_clients else "子服"
+                kind = "服务客户端" if is_service else "子服"
                 logger.info(f"[弧光EndStone消息中枢] {kind} [{server_name}] 断开连接")
         except Exception as e:
             logger.error(f"[弧光EndStone消息中枢] 处理子服连接出错: {e}")
         finally:
-            was_service = websocket in self.service_clients
             self.service_clients.pop(websocket, None)
             self.ws_to_server.pop(websocket, None)
-            if was_service:
+            if is_service:
                 self._fail_pending_ai_tools("AI Helper 连接已断开", websocket)
-            if server_name and not was_service:
+            elif server_name:
                 self._fail_pending_core_rpcs(f"子服 [{server_name}] 已断开", websocket)
-                self.connected_servers.pop(server_name, None)
-                # Hub WS drop is authoritative (force-killed MC may never send server_stop).
-                await self._broadcast_to_others(
-                    server_name,
-                    {
-                        "type": "cross_server_event",
-                        "from_server": server_name,
-                        "event": "server_disconnected",
-                    },
-                )
-                try:
-                    await self.broadcast_qq(f"[{server_name}]\n服务器已停止！")
-                except Exception:
-                    pass
+                is_current = self.connected_servers.get(server_name) is websocket
+                if is_current:
+                    self.connected_servers.pop(server_name, None)
+                    self._server_numeric_id_by_name.pop(server_name, None)
+                    # Hub WS drop is authoritative (force-killed MC may never send server_stop).
+                    await self._broadcast_to_others(
+                        server_name,
+                        {
+                            "type": "cross_server_event",
+                            "from_server": server_name,
+                            "event": "server_disconnected",
+                        },
+                    )
+                    try:
+                        await self.broadcast_qq(f"[{server_name}]\n服务器已停止！")
+                    except Exception:
+                        pass
 
     async def _handle_server_message(
         self, server_name: str, ws: ServerConnection, data: dict

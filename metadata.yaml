@@ -8,7 +8,7 @@ help: |
   4. 确保 AstrBot 已接入 QQ 平台（如 aiocqhttp / NapCat / qq_official）。
   5. 若使用 EndstoneMC-ARC-AI-Helper，将其 hub_host/port 指向本中枢；人格与记忆由 AstrBot 维护。外部对话需管理员发 /mc activate 激活后再调 MC 工具；MC 事件广播到白名单群（有 UMO 的），/mc 指令回复只回来源会话。超级管理员可用 /mc addadmin / deladmin 任免管理员。
   6. LLM 代理（默认 127.0.0.1:19137）：把外部程序的 base_url 指到 http://127.0.0.1:19137/v1、api_key 填 llm_proxy_token 即可走 AstrBot provider（tools 透传）。假人收到 400/404/422 会永久降级工具模式，所以代理对上游错误只返回 5xx。
-version: 1.9.7
+version: 1.9.8
 author: DEVILENMO
 support_platforms:
   - aiocqhttp
